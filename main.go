@@ -1,44 +1,65 @@
 package main
 
 import (
-	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
+	"os/signal"
+	"strconv"
+	"time"
 )
 
-type Receipt struct {
-	Shop string `json:"shop"`
-	Yen  int    `json:"yen"`
-}
-
 func main() {
-	lines := make(chan string)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, "ok")
+	})
+	mux.HandleFunc("/shipping", func(w http.ResponseWriter, r *http.Request) {
+		grams, err := strconv.Atoi(r.URL.Query().Get("grams"))
+		if err != nil || grams <= 0 {
+			http.Error(w, "grams must be a positive integer", http.StatusBadRequest)
+			return
+		}
+
+		var product struct {
+			ShippingYen int `json:"shipping_yen"`
+		}
+		if grams <= 1000 {
+			product.ShippingYen = 500
+		} else {
+			product.ShippingYen = 900
+		}
+		b, err := json.Marshal(product)
+		if err != nil {
+			log.Print(err)
+			http.Error(w, "failed to encode response", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		if _, err := w.Write(b[:]); err != nil {
+			log.Print(err)
+		}
+	})
+	server := &http.Server{Addr: "127.0.0.1:8080", Handler: mux}
 
 	go func() {
-		defer close(lines)
-
-		scanner := bufio.NewScanner(os.Stdin)
-		for scanner.Scan() {
-			lines <- scanner.Text()
-		}
-		if err := scanner.Err(); err != nil {
-			log.Printf("入力の読み取りに失敗: %v", err)
+		log.Println("http://127.0.01:8080/health")
+		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Print(err)
+			stop()
 		}
 	}()
 
-	totals := map[string]int{}
-	for line := range lines {
-		var receipt Receipt // 毎回、空の Receipt に読み込む。
-		if err := json.Unmarshal([]byte(line), &receipt); err != nil {
-			log.Printf("読み取れない行 %q: %v", line, err)
-			continue
-		}
-		totals[receipt.Shop] += receipt.Yen
-	}
-
-	for shop, yen := range totals {
-		fmt.Printf("%s %d円\n", shop, yen)
+	<-ctx.Done()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		log.Print(err)
 	}
 }
