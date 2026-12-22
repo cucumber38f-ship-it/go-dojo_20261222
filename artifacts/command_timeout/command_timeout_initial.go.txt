@@ -1,0 +1,51 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"time"
+)
+
+func main() {
+	os.Exit(run())
+}
+
+func run() int {
+	timeout := flag.Duration("timeout", 3*time.Second, "maximum time allowed for the command")
+	flag.Parse()
+
+	args := flag.Args()
+	if len(args) == 0 {
+		fmt.Fprintf(os.Stderr, "usage: %s [-timeout duration] <command> [args...]\n", os.Args[0])
+		return 2
+	}
+	if *timeout <= 0 {
+		fmt.Fprintln(os.Stderr, "timeout must be greater than zero")
+		return 2
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+
+	command := args[0]
+	commandArgs := args[1:]
+	cmd := exec.CommandContext(ctx, command, commandArgs...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			log.Printf("command timed out after %s: %s", *timeout, command)
+			return 1
+		}
+		log.Printf("command failed: %v", err)
+		return 1
+	}
+
+	log.Printf("command completed: %s", command)
+	return 0
+}
