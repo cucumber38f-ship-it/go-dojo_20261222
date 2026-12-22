@@ -1,60 +1,44 @@
 package main
 
 import (
-	"context"
+	"bufio"
+	"encoding/json"
+	"fmt"
 	"log"
-	"net/http"
 	"os"
-	"time"
 )
 
-func probe(ctx context.Context, target string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	if err != nil {
-		return "", err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	return resp.Status, nil
+type Receipt struct {
+	Shop string `json:"shop"`
+	Yen  int    `json:"yen"`
 }
 
 func main() {
-	if len(os.Args) != 3 {
-		log.Fatal("usage: go run . <url1> <url2>")
-	}
-	urls := os.Args[1:]
+	lines := make(chan string)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
+	go func() {
+		defer close(lines)
 
-	type result struct {
-		url    string
-		status string
-		err    error
-	}
-	results := make(chan result, len(urls))
-
-	for _, url := range urls {
-		go func(url string) {
-			status, err := probe(ctx, url)
-			results <- result{url: url, status: status, err: err}
-		}(url)
-	}
-
-	for range urls {
-		select {
-		case r := <-results:
-			if r.err != nil {
-				log.Printf("%s → 取得失敗: %v", r.url, r.err)
-				continue
-			}
-			log.Printf("%s → %s", r.url, r.status)
-		case <-ctx.Done():
-			log.Print("時間切れ")
-			return
+		scanner := bufio.NewScanner(os.Stdin)
+		for scanner.Scan() {
+			lines <- scanner.Text()
 		}
+		if err := scanner.Err(); err != nil {
+			log.Printf("入力の読み取りに失敗: %v", err)
+		}
+	}()
+
+	totals := map[string]int{}
+	for line := range lines {
+		var receipt Receipt // 毎回、空の Receipt に読み込む。
+		if err := json.Unmarshal([]byte(line), &receipt); err != nil {
+			log.Printf("読み取れない行 %q: %v", line, err)
+			continue
+		}
+		totals[receipt.Shop] += receipt.Yen
+	}
+
+	for shop, yen := range totals {
+		fmt.Printf("%s %d円\n", shop, yen)
 	}
 }
